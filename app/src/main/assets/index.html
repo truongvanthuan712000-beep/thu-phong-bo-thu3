@@ -1,0 +1,273 @@
+<!-- ... existing code ... -->
+        if ('speechSynthesis' in window) {
+            resolveBestChineseVoice();
+            window.speechSynthesis.onvoiceschanged = resolveBestChineseVoice;
+        }
+
+        function getEffectiveGeminiApiKey() {
+            try {
+                const saved = localStorage.getItem(CUSTOM_KEY_STORAGE);
+                if (saved && saved.trim()) return saved.trim();
+            } catch (e) {}
+            return '';
+        }
+
+        function getMobileAudioPlayer() {
+            return document.getElementById('tts-audio-player');
+        }
+
+        function openAudioDB() {
+            if (audioDBPromise) return audioDBPromise;
+            audioDBPromise = new Promise((resolve) => {
+                if (!('indexedDB' in window)) return resolve(null);
+                let settled = false;
+                const timer = setTimeout(() => {
+                    if (!settled) {
+                        settled = true;
+                        resolve(null);
+                    }
+                }, 1200);
+
+                try {
+                    const req = indexedDB.open(AUDIO_DB_NAME, 1);
+                    req.onupgradeneeded = (e) => {
+                        const db = e.target.result;
+                        if (!db.objectStoreNames.contains(AUDIO_STORE_NAME)) {
+                            db.createObjectStore(AUDIO_STORE_NAME);
+                        }
+                    };
+                    req.onsuccess = (e) => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(e.target.result);
+                    };
+                    req.onerror = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(null);
+                    };
+                } catch (e) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(null);
+                    }
+                }
+            });
+            return audioDBPromise;
+        }
+
+        async function getCachedWavBuffer(key) {
+            if (memoryAudioCache.has(key)) {
+                return memoryAudioCache.get(key);
+            }
+            const db = await openAudioDB();
+            if (!db) return null;
+
+            return new Promise((resolve) => {
+                let settled = false;
+                const timer = setTimeout(() => {
+                    if (!settled) {
+                        settled = true;
+                        resolve(null);
+                    }
+                }, 1000);
+
+                try {
+                    const tx = db.transaction(AUDIO_STORE_NAME, 'readonly');
+                    const store = tx.objectStore(AUDIO_STORE_NAME);
+                    const req = store.get(key);
+                    req.onsuccess = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        const val = req.result || null;
+                        if (val) memoryAudioCache.set(key, val);
+                        resolve(val);
+                    };
+                    req.onerror = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(null);
+                    };
+                } catch (e) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(null);
+                    }
+                }
+            });
+        }
+
+        async function saveCachedWavBuffer(key, wavBuffer) {
+            if (!wavBuffer) return false;
+            memoryAudioCache.set(key, wavBuffer);
+            const db = await openAudioDB();
+            if (!db) return true;
+
+            return new Promise((resolve) => {
+                let settled = false;
+                const timer = setTimeout(() => {
+                    if (!settled) {
+                        settled = true;
+                        resolve(true);
+                    }
+                }, 1200);
+
+                try {
+                    const tx = db.transaction(AUDIO_STORE_NAME, 'readwrite');
+                    const store = tx.objectStore(AUDIO_STORE_NAME);
+                    const req = store.put(wavBuffer, key);
+                    req.onsuccess = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(true);
+                    };
+                    req.onerror = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(true);
+                    };
+                } catch (e) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(true);
+                    }
+                }
+            });
+        }
+
+        async function countCachedAudioClips() {
+            const db = await openAudioDB();
+            if (!db) return memoryAudioCache.size;
+
+            return new Promise((resolve) => {
+                let settled = false;
+                const timer = setTimeout(() => {
+                    if (!settled) {
+                        settled = true;
+                        resolve(memoryAudioCache.size);
+                    }
+                }, 1000);
+
+                try {
+                    const tx = db.transaction(AUDIO_STORE_NAME, 'readonly');
+                    const store = tx.objectStore(AUDIO_STORE_NAME);
+                    const req = store.count();
+                    req.onsuccess = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(Math.max(req.result || 0, memoryAudioCache.size));
+                    };
+                    req.onerror = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(memoryAudioCache.size);
+                    };
+                } catch (e) {
+                    if (!settled) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve(memoryAudioCache.size);
+                    }
+                }
+            });
+        }
+
+        function pcm16ToWavBuffer(pcmBytes, sampleRate = 24000, numChannels = 1) {
+            const dataLength = pcmBytes.byteLength;
+            const buffer = new ArrayBuffer(44 + dataLength);
+            const view = new DataView(buffer);
+            const writeStr = (offset, str) => {
+                for (let i = 0; i < str.length; i++) {
+                    view.setUint8(offset + i, str.charCodeAt(i));
+                }
+            };
+
+            writeStr(0, 'RIFF');
+            view.setUint32(4, 36 + dataLength, true);
+            writeStr(8, 'WAVE');
+            writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, numChannels, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * numChannels * 2, true);
+            view.setUint16(32, numChannels * 2, true);
+            view.setUint16(34, 16, true);
+            writeStr(36, 'data');
+            view.setUint32(40, dataLength, true);
+
+            new Uint8Array(buffer, 44).set(pcmBytes);
+            return buffer;
+        }
+
+        async function fetchGeminiTTSWav(text) {
+            const apiKey = getEffectiveGeminiApiKey();
+            if (!apiKey) {
+                geminiTtsLastError = 'NO_API_KEY';
+                return null;
+            }
+
+            try {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: `Read clearly in Mandarin Chinese: ${text}` }] }],
+                        generationConfig: {
+                            responseModalities: ['AUDIO'],
+                            speechConfig: {
+                                voiceConfig: {
+                                    prebuiltVoiceConfig: { voiceName: 'Aoede' }
+                                }
+                            }
+                        }
+                    })
+                });
+
+                if (!res.ok) {
+                    geminiTtsLastError = `HTTP_${res.status}`;
+                    return null;
+                }
+
+                const data = await res.json();
+                const inline = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+                if (!inline || !inline.data) return null;
+
+                const binary = atob(inline.data);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+
+                if (inline.mimeType && inline.mimeType.includes('wav')) {
+                    return bytes.buffer;
+                }
+                return pcm16ToWavBuffer(bytes, 24000, 1);
+            } catch (e) {
+                geminiTtsLastError = 'NETWORK_ERROR';
+                return null;
+            }
+        }
+
+        function speakWithSystemOrAndroidBridge(text, onDone, isTest = false) {
+            // 1. Ưu tiên cầu nối Android Native APK nếu đang chạy trong file APK
+<!-- ... existing code ... -->
+            // Nếu đang có Internet và đã cấu hình khóa API, kết hợp AI Gemini Vision chấm chi tiết
+            const visionApiKey = getEffectiveGeminiApiKey();
+            if (navigator.onLine && visionApiKey) {
+                try {
+                    const base64Img = snapshotUrl.split(',')[1];
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(visionApiKey)}`;
+<!-- ... existing code ... -->
