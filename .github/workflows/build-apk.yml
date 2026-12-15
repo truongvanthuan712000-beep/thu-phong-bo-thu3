@@ -21,9 +21,29 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Tạo cấu hình Gradle & AndroidManifest
+      - name: Kiểm tra tệp & Tạo cấu hình Gradle
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/java/com/thuphongsino/bothu
+
+          if [ -f "app/src/main/java/com/thuphongsino/bothu/MainActivity.kt" ]; then
+            sed -i '/^```/d' app/src/main/java/com/thuphongsino/bothu/MainActivity.kt
+          else
+            echo "LOI: Chua tim thay tep app/src/main/java/com/thuphongsino/bothu/MainActivity.kt"
+            exit 1
+          fi
+
+          if [ -f "app/src/main/assets/index.html" ]; then
+            sed -i '/^```/d' app/src/main/assets/index.html
+          elif [ -f "index.html" ]; then
+            cp index.html app/src/main/assets/index.html
+            sed -i '/^```/d' app/src/main/assets/index.html
+          else
+            echo "LOI: Chua tim thay tep app/src/main/assets/index.html"
+            exit 1
+          fi
 
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -52,7 +72,9 @@ jobs:
           EOF
 
           cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
+          android.nonTransitiveRClass=true
           kotlin.code.style=official
           EOF
 
@@ -108,10 +130,121 @@ jobs:
           EOF
 
       - name: Biên dịch file APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
 
       - name: Xuất file APK để tải về
         uses: actions/upload-artifact@v4
         with:
           name: ThuPhongBoThu-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+
+Bấm nút màu xanh Commit changes... → Commit changes.
+
+Bước 3: Tải file app-debug.apk
+
+Quay lại tab Actions, chờ khoảng 1 – 2 phút cho đến khi hiện dấu tích xanh ✓.
+
+Bấm vào dòng chạy đó → kéo xuống dưới cùng mục Artifacts → bấm ThuPhongBoThu-APK để tải về, giải nén lấy file app-debug.apk và cài lên điện thoại Android.
+
+Mã Nguồn Dự Phòng Của MainActivity.kt (Nếu Bạn Cần Tạo Lại)
+
+Đường dẫn: app/src/main/java/com/thuphongsino/bothu/MainActivity.kt
+
+package com.thuphongsino.bothu
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.appcompat.app.AppCompatActivity
+import java.io.File
+import java.util.Locale
+
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+
+    private lateinit var webView: WebView
+    private var tts: TextToSpeech? = null
+    private var isTtsReady = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        tts = TextToSpeech(this, this)
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        val settings: WebSettings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.databaseEnabled = true
+        settings.allowFileAccess = true
+        settings.mediaPlaybackRequiresUserGesture = false
+
+        webView.addJavascriptInterface(AndroidAudioBridge(), "AndroidApp")
+        webView.webViewClient = WebViewClient()
+        webView.webChromeClient = WebChromeClient()
+
+        webView.loadUrl("file:///android_asset/index.html")
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val result = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                isTtsReady = false
+                try {
+                    val installIntent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                    startActivity(installIntent)
+                } catch (_: Exception) {}
+            } else {
+                isTtsReady = true
+                tts?.setSpeechRate(0.88f)
+                preCacheCommonRadicals()
+            }
+        }
+    }
+
+    private fun preCacheCommonRadicals() {
+        val sampleRadicals = listOf("人", "水", "火", "木", "土", "日", "月", "山", "口", "心")
+        val cacheFolder = File(cacheDir, "tts_wav")
+        if (!cacheFolder.exists()) cacheFolder.mkdirs()
+        for (word in sampleRadicals) {
+            val outFile = File(cacheFolder, "${word.hashCode()}.wav")
+            if (!outFile.exists()) {
+                tts?.synthesizeToFile(word, null, outFile, "cache_$word")
+            }
+        }
+    }
+
+    inner class AndroidAudioBridge {
+        @JavascriptInterface
+        fun speak(text: String) {
+            if (isTtsReady) {
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "radical_tts")
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+}
